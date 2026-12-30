@@ -73,6 +73,7 @@ const RED_HOME_COORDS    = [[7,13],[7,12],[7,11],[7,10],[7,9]];
 const BLUE_HOME_COORDS   = [[13,7],[12,7],[11,7],[10,7],[9,7]];
 const LUDO_STAR_INDICES = new Set([8, 21, 34, 47]);
 const LUDO_SAFE_INDICES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+const LUDO_HOME_ENTRY_STEP = 52;
 const LUDO_MAX_STEP = 56;
 
 const CLIENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -690,7 +691,7 @@ function resetCurrent(broadcast) {
 }
 window.resetCurrent = resetCurrent;
 
-/* --- Ludo Helpers (Strict Mandatory Cut-to-Enter Home Column + Step-by-Step Path) --- */
+/* --- Ludo Helpers (52-tile outer loop + mandatory cut to enter 52..56 home lane) --- */
 function normalizeLudoState(ludo) {
   const fresh = freshStates().ludo;
   const merged = {
@@ -707,14 +708,14 @@ function normalizeLudoState(ludo) {
   };
   ["green", "yellow"].forEach((color) => {
     if (!merged.hasCut[color]) {
-      merged.tokens[color] = merged.tokens[color].map((s) => (s >= 51 ? s % 52 : s));
+      merged.tokens[color] = merged.tokens[color].map((s) => (s >= LUDO_HOME_ENTRY_STEP ? s % 52 : s));
     }
   });
   return merged;
 }
 
 function ludoTrackIndex(color, step) {
-  if (step < 0 || step > 50) return null;
+  if (step < 0 || step >= LUDO_HOME_ENTRY_STEP) return null;
   return ((color === "green" ? 0 : 13) + step) % 52;
 }
 
@@ -727,7 +728,9 @@ function ludoCoordFor(color, tokenIdx, step) {
   };
   if (step === -1) return yards[color][tokenIdx];
   if (step === LUDO_MAX_STEP) return color === "green" ? [7, 6] : [6, 7];
-  if (step >= 51) return (color === "green" ? GREEN_HOME_COORDS : YELLOW_HOME_COORDS)[step - 51];
+  if (step >= LUDO_HOME_ENTRY_STEP) {
+    return (color === "green" ? GREEN_HOME_COORDS : YELLOW_HOME_COORDS)[step - LUDO_HOME_ENTRY_STEP];
+  }
   return LUDO_TRACK_COORDS[ludoTrackIndex(color, step)];
 }
 
@@ -736,17 +739,21 @@ function computeLudoNextStep(step, dice, hasCut) {
   if (step === -1) return dice === 6 ? 0 : null;
 
   const unlocked = Boolean(hasCut);
-  const safeStep = !unlocked && step >= 51 ? step % 52 : step;
+  const safeStep = !unlocked && step >= LUDO_HOME_ENTRY_STEP ? step % 52 : step;
 
-  if (safeStep >= 51) {
+  // Rule: if locked and at tile 50, dice >= 3 is not valid for this coin
+  if (!unlocked && safeStep === 50 && dice >= 3) return null;
+
+  if (safeStep >= LUDO_HOME_ENTRY_STEP) {
     return safeStep + dice <= LUDO_MAX_STEP ? safeStep + dice : null;
   }
+
   const raw = safeStep + dice;
-  if (raw <= 50) return raw;
+  if (raw < LUDO_HOME_ENTRY_STEP) return raw;
   if (unlocked) {
     return raw <= LUDO_MAX_STEP ? raw : null;
   }
-  return raw % 52;
+  return null;
 }
 
 function canMoveLudoToken(step, dice, hasCut) {
@@ -757,12 +764,17 @@ function buildLudoHopSteps(step, dice, hasCut) {
   if (step === -1) return [0];
   const unlocked = Boolean(hasCut);
   const steps = [];
-  let cur = !unlocked && step >= 51 ? step % 52 : step;
+  let cur = !unlocked && step >= LUDO_HOME_ENTRY_STEP ? step % 52 : step;
   for (let d = 1; d <= dice; d++) {
-    if (cur >= 51) cur = cur + 1;
-    else if (cur + 1 <= 50) cur = cur + 1;
-    else if (unlocked) cur = 51;
-    else cur = (cur + 1) % 52;
+    if (cur >= LUDO_HOME_ENTRY_STEP) {
+      cur = cur + 1;
+    } else if (cur + 1 < LUDO_HOME_ENTRY_STEP) {
+      cur = cur + 1;
+    } else if (unlocked) {
+      cur = LUDO_HOME_ENTRY_STEP;
+    } else {
+      cur = (cur + 1) % 52;
+    }
     steps.push(cur);
   }
   return steps;
@@ -810,7 +822,7 @@ function animateLudoMove(color, tokenIdx, dice, local) {
           });
         }
         if (!g.hasCut[color]) {
-          g.tokens[color] = g.tokens[color].map((s) => (s >= 51 ? s % 52 : s));
+          g.tokens[color] = g.tokens[color].map((s) => (s >= LUDO_HOME_ENTRY_STEP ? s % 52 : s));
         }
         ludoCutAnim = null;
         ludoAnimating = false;
@@ -828,8 +840,8 @@ function animateLudoMove(color, tokenIdx, dice, local) {
             g.note = `${color.toUpperCase()} cut a coin! Home lane unlocked & bonus roll!`;
           } else if (dice === 6) {
             g.note = `Rolled 6 — bonus roll!`;
-          } else if (!g.hasCut[color] && startStep <= 50 && startStep + dice > 50) {
-            g.note = `Cut 1 opponent coin first to enter ${color} home lane!`;
+          } else if (!g.hasCut[color] && startStep < LUDO_HOME_ENTRY_STEP && startStep + dice >= LUDO_HOME_ENTRY_STEP) {
+            g.note = `Cut 1 opponent coin first to enter ${color} home lane (52–56)!`;
           } else {
             g.note = `${color.toUpperCase()} moved.`;
           }
@@ -954,7 +966,7 @@ function applyMove(game, p, local) {
       g.rolled = true;
       if (!g.tokens[color].some(step => canMoveLudoToken(step, p.roll, unlocked))) {
         g.rolled = false;
-        g.note = `${PLAYER_NAMES[g.turn]} rolled ${p.roll} — no move.`;
+        g.note = `${PLAYER_NAMES[g.turn]} rolled ${p.roll} — no valid move.`;
         g.turn = 3 - g.turn;
       } else {
         g.note = `${PLAYER_NAMES[g.turn]} rolled ${p.roll} — tap a ${color} coin.`;
