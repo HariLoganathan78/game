@@ -90,6 +90,12 @@ let state = freshStates();
 
 function buzz(ms = 18) { try { navigator.vibrate?.(ms); } catch {} }
 
+function normalizeState(rawState) {
+  const merged = { ...freshStates(), ...(rawState || {}) };
+  merged.ludo = normalizeLudoState(merged.ludo);
+  return merged;
+}
+
 function saveLocalSnapshot() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeGame, state }));
@@ -101,7 +107,7 @@ function loadLocalSnapshot() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     const saved = JSON.parse(raw);
-    if (saved?.state) state = { ...freshStates(), ...saved.state };
+    if (saved?.state) state = normalizeState(saved.state);
     if (saved?.activeGame) activeGame = saved.activeGame;
   } catch {}
 }
@@ -210,7 +216,7 @@ function attachFirebaseRoom() {
     const data = snap.val();
     if (data && typeof data === "object") {
       activeGame = data.activeGame ?? activeGame;
-      if (data.state) state = { ...freshStates(), ...data.state };
+      if (data.state) state = normalizeState(data.state);
       pendingProposal = data.pendingProposal || null;
       saveLocalSnapshot();
       if (hasEnteredRoom) {
@@ -265,6 +271,7 @@ function openHomeRoom() {
 
 function publishSnapshot() {
   if (!roomRef) return;
+  state = normalizeState(state);
   roomRef.child("snapshot").set({
     activeGame,
     state,
@@ -313,13 +320,13 @@ function handleIncomingData(m) {
   if (!m) return;
   if (m.type === "sync") {
     activeGame = m.activeGame;
-    state = { ...freshStates(), ...(m.state || {}) };
+    state = normalizeState(m.state);
     pendingProposal = m.pendingProposal || null;
     saveLocalSnapshot();
     renderGameCards(qVal());
     syncLayoutVisibility();
     renderProposalNotice();
-    if (activeGame) render();
+    if (activeGame && !ludoAnimating) render();
   }
   if (m.type === "propose") {
     pendingProposal = { gameId: m.gameId, proposer: m.proposer };
@@ -683,16 +690,43 @@ function resetCurrent(broadcast) {
 }
 window.resetCurrent = resetCurrent;
 
-/* --- Ludo Helpers (Mandatory Cut-to-Enter Home Column + Step-by-Step Path) --- */
+/* --- Ludo Helpers (Strict Mandatory Cut-to-Enter Home Column + Step-by-Step Path) --- */
+function normalizeLudoState(ludo) {
+  const fresh = freshStates().ludo;
+  const merged = {
+    ...fresh,
+    ...(ludo || {}),
+    tokens: {
+      green: Array.isArray(ludo?.tokens?.green) ? ludo.tokens.green.slice(0, 4) : [-1, -1, -1, -1],
+      yellow: Array.isArray(ludo?.tokens?.yellow) ? ludo.tokens.yellow.slice(0, 4) : [-1, -1, -1, -1]
+    },
+    hasCut: {
+      green: Boolean(ludo?.hasCut?.green),
+      yellow: Boolean(ludo?.hasCut?.yellow)
+    }
+  };
+  ["green", "yellow"].forEach((color) => {
+    if (!merged.hasCut[color]) {
+      merged.tokens[color] = merged.tokens[color].map((s) => (s >= 51 ? s % 52 : s));
+    }
+  });
+  return merged;
+}
+
 function ludoTrackIndex(color, step) {
   if (step < 0 || step > 50) return null;
   return ((color === "green" ? 0 : 13) + step) % 52;
 }
 
 function ludoCoordFor(color, tokenIdx, step) {
-  const yards = { green: [[1,1],[1,4],[4,1],[4,4]], yellow: [[1,10],[1,13],[4,10],[4,13]], red: [[10,1],[10,4],[13,1],[13,4]], blue: [[10,10],[10,13],[13,10],[13,13]] };
+  const yards = {
+    green: [[1, 1], [1, 4], [4, 1], [4, 4]],
+    yellow: [[1, 10], [1, 13], [4, 10], [4, 13]],
+    red: [[10, 1], [10, 4], [13, 1], [13, 4]],
+    blue: [[10, 10], [10, 13], [13, 10], [13, 13]]
+  };
   if (step === -1) return yards[color][tokenIdx];
-  if (step === LUDO_MAX_STEP) return color === "green" ? [7,6] : [6,7];
+  if (step === LUDO_MAX_STEP) return color === "green" ? [7, 6] : [6, 7];
   if (step >= 51) return (color === "green" ? GREEN_HOME_COORDS : YELLOW_HOME_COORDS)[step - 51];
   return LUDO_TRACK_COORDS[ludoTrackIndex(color, step)];
 }
@@ -700,15 +734,18 @@ function ludoCoordFor(color, tokenIdx, step) {
 function computeLudoNextStep(step, dice, hasCut) {
   if (dice == null) return null;
   if (step === -1) return dice === 6 ? 0 : null;
-  if (step >= 51) {
-    return step + dice <= LUDO_MAX_STEP ? step + dice : null;
+
+  const unlocked = Boolean(hasCut);
+  const safeStep = !unlocked && step >= 51 ? step % 52 : step;
+
+  if (safeStep >= 51) {
+    return safeStep + dice <= LUDO_MAX_STEP ? safeStep + dice : null;
   }
-  const raw = step + dice;
+  const raw = safeStep + dice;
   if (raw <= 50) return raw;
-  if (hasCut) {
+  if (unlocked) {
     return raw <= LUDO_MAX_STEP ? raw : null;
   }
-  // Until at least 1 opponent coin is cut, keep looping around the 52-tile outer track
   return raw % 52;
 }
 
@@ -718,12 +755,13 @@ function canMoveLudoToken(step, dice, hasCut) {
 
 function buildLudoHopSteps(step, dice, hasCut) {
   if (step === -1) return [0];
+  const unlocked = Boolean(hasCut);
   const steps = [];
-  let cur = step;
+  let cur = !unlocked && step >= 51 ? step % 52 : step;
   for (let d = 1; d <= dice; d++) {
     if (cur >= 51) cur = cur + 1;
     else if (cur + 1 <= 50) cur = cur + 1;
-    else if (hasCut) cur = 51;
+    else if (unlocked) cur = 51;
     else cur = (cur + 1) % 52;
     steps.push(cur);
   }
@@ -731,10 +769,11 @@ function buildLudoHopSteps(step, dice, hasCut) {
 }
 
 function animateLudoMove(color, tokenIdx, dice, local) {
+  state.ludo = normalizeLudoState(state.ludo);
   const g = state.ludo;
   const opp = color === "green" ? "yellow" : "green";
   const startStep = g.tokens[color][tokenIdx];
-  const unlocked = !!(g.hasCut && g.hasCut[color]);
+  const unlocked = Boolean(g.hasCut[color]);
   const hopSteps = buildLudoHopSteps(startStep, dice, unlocked);
 
   ludoAnimating = true;
@@ -765,15 +804,18 @@ function animateLudoMove(color, tokenIdx, dice, local) {
 
       const finishTurn = () => {
         if (captured) {
-          g.hasCut = { ...(g.hasCut || { green: false, yellow: false }), [color]: true };
+          g.hasCut[color] = true;
           g.tokens[opp].forEach((oStep, oIdx) => {
             if (ludoTrackIndex(opp, oStep) === myTrack) g.tokens[opp][oIdx] = -1;
           });
         }
+        if (!g.hasCut[color]) {
+          g.tokens[color] = g.tokens[color].map((s) => (s >= 51 ? s % 52 : s));
+        }
         ludoCutAnim = null;
         ludoAnimating = false;
 
-        if (g.tokens[color].every(s => s === LUDO_MAX_STEP)) {
+        if (g.hasCut[color] && g.tokens[color].every((s) => s === LUDO_MAX_STEP)) {
           g.winner = g.turn;
           g.rolled = false;
           g.note = `${PLAYER_NAMES[g.turn]} wins Ludo!`;
@@ -782,12 +824,11 @@ function animateLudoMove(color, tokenIdx, dice, local) {
           const bonus = dice === 6 || captured;
           g.rolled = false;
           if (!bonus) g.turn = 3 - g.turn;
-          const nowUnlocked = !!(g.hasCut && g.hasCut[color]);
           if (captured) {
-            g.note = `${PLAYER_NAMES[g.turn]} cut a coin! Home lane unlocked & bonus roll!`;
+            g.note = `${color.toUpperCase()} cut a coin! Home lane unlocked & bonus roll!`;
           } else if (dice === 6) {
-            g.note = `${PLAYER_NAMES[g.turn]} rolled 6 — bonus roll!`;
-          } else if (!nowUnlocked && startStep <= 50 && startStep + dice > 50) {
+            g.note = `Rolled 6 — bonus roll!`;
+          } else if (!g.hasCut[color] && startStep <= 50 && startStep + dice > 50) {
             g.note = `Cut 1 opponent coin first to enter ${color} home lane!`;
           } else {
             g.note = `${color.toUpperCase()} moved.`;
@@ -903,10 +944,11 @@ function applyMove(game, p, local) {
     }
   }
   if (game === "ludo") {
+    state.ludo = normalizeLudoState(state.ludo);
     const g = state.ludo;
     if (g.winner || ludoAnimating) return;
     const color = g.turn === 1 ? "green" : "yellow";
-    const unlocked = !!(g.hasCut && g.hasCut[color]);
+    const unlocked = Boolean(g.hasCut[color]);
     if (p.action === "roll") {
       g.dice = p.roll;
       g.rolled = true;
@@ -1132,10 +1174,12 @@ function render() {
     board.appendChild(track);
   }
   if (activeGame === "ludo") {
-    const activeColor = g.turn === 1 ? "green" : "yellow";
-    const hasCut = g.hasCut || { green: false, yellow: false };
-    const rollDisabled = g.winner || g.turn !== myRole || g.rolled || ludoAnimating;
-    sub.innerHTML = `<div class="dice-cube">${g.dice?DICE_FACES[g.dice]:"🎲"}</div><button class="btn primary" ${rollDisabled ? "disabled" : ""} onclick="if(!state.ludo.winner&&state.ludo.turn===myRole&&!state.ludo.rolled&&!ludoAnimating)applyMove('ludo',{action:'roll',roll:Math.floor(Math.random()*6)+1},true)">Roll</button><span>${esc(g.note)}</span>`;
+    state.ludo = normalizeLudoState(g);
+    const lg = state.ludo;
+    const activeColor = lg.turn === 1 ? "green" : "yellow";
+    const hasCut = lg.hasCut;
+    const rollDisabled = lg.winner || lg.turn !== myRole || lg.rolled || ludoAnimating;
+    sub.innerHTML = `<div class="dice-cube">${lg.dice?DICE_FACES[lg.dice]:"🎲"}</div><button class="btn primary" ${rollDisabled ? "disabled" : ""} onclick="if(!state.ludo.winner&&state.ludo.turn===myRole&&!state.ludo.rolled&&!ludoAnimating)applyMove('ludo',{action:'roll',roll:Math.floor(Math.random()*6)+1},true)">Roll</button><span>${esc(lg.note)}</span>`;
 
     const wrap = document.createElement("div"); wrap.className = "ludo-board-wrap";
     const statusStrip = document.createElement("div"); statusStrip.className = "ludo-status-strip";
@@ -1185,13 +1229,13 @@ function render() {
     const cellPieces = new Map();
     ["green","yellow"].forEach(color => {
       const ownerRole = color==="green"?1:2;
-      const unlocked = !!hasCut[color];
-      g.tokens[color].forEach((step,idx) => {
+      const unlocked = Boolean(hasCut[color]);
+      lg.tokens[color].forEach((step,idx) => {
         const piece = document.createElement("button");
         piece.type = "button";
-        const isFinished = step === LUDO_MAX_STEP;
-        const movable = !g.winner && !ludoAnimating && g.rolled && color === activeColor && myRole === ownerRole && canMoveLudoToken(step, g.dice, unlocked);
-        const dimOther = !g.winner && !ludoAnimating && g.rolled && myRole === ownerRole && !movable && !isFinished;
+        const isFinished = step === LUDO_MAX_STEP && unlocked;
+        const movable = !lg.winner && !ludoAnimating && lg.rolled && color === activeColor && myRole === ownerRole && canMoveLudoToken(step, lg.dice, unlocked);
+        const dimOther = !lg.winner && !ludoAnimating && lg.rolled && myRole === ownerRole && !movable && !isFinished;
         const isHopping = ludoHopKey === `${color}-${idx}`;
         const isCutBlast = ludoCutAnim && ludoCutAnim.oppColor === color && ludoCutAnim.oppIdx === idx;
 
