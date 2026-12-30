@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+  <title>Lalitha &amp; Hari — Game Land</title>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-database-compat.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bg-orb orb-a"></div>
+  <div class="bg-orb orb-b"></div>
+
+  <!-- Intro Screen -->
+  <div id="intro" class="screen">
+    <div class="card glass hero-card">
+      <span class="tag">GAME LAND</span>
+      <h1>Lalitha &amp; Hari</h1>
+      <p class="lead">10 synced games, classic Cut-to-Enter Ludo, unlimited 100-Stone Exit, voice notes, GIFs, and live typing status.</p>
+      <button class="btn primary lg hero-btn" type="button" onclick="showSeatLobby()">Continue to Seats</button>
+    </div>
+  </div>
+
+  <!-- Seat Entry Lobby with PIN -->
+  <div id="lobby" class="screen" style="display:none;">
+    <div class="card glass">
+      <span class="tag">PRIVATE DUO ROOM</span>
+      <h2>Pick Your Seat</h2>
+      <p class="muted">Enter your 4-digit PIN to unlock your seat.</p>
+
+      <div class="seat-grid">
+        <button id="seatBtn1" class="seat-tile p1" type="button" onclick="selectSeatForAuth(1)">
+          <span class="avatar">L</span>
+          <strong>Lalitha</strong>
+          <small>Player 1 • Green</small>
+        </button>
+        <button id="seatBtn2" class="seat-tile p2" type="button" onclick="selectSeatForAuth(2)">
+          <span class="avatar">H</span>
+          <strong>Hari</strong>
+          <small>Player 2 • Yellow</small>
+        </button>
+      </div>
+
+      <form id="pinForm" class="pin-panel" style="display:none;">
+        <div class="pin-head">
+          <span>Unlock <strong id="pinTargetName">Lalitha</strong></span>
+          <button class="link-btn" type="button" onclick="cancelPinAuth()">Change</button>
+        </div>
+        <div class="pin-row">
+          <input id="pinInput" class="input" type="password" inputmode="numeric" maxlength="4" placeholder="Enter 4-digit PIN" autocomplete="off" />
+          <button class="btn primary" type="submit">Enter</button>
+        </div>
+        <div id="pinError" class="err-text"></div>
+      </form>
+
+      <div id="lobbyStatus" class="muted small">Both seats open</div>
+    </div>
+  </div>
+
+  <!-- Connecting / Paired Animation Screen -->
+  <div id="connectScreen" class="screen" style="display:none;">
+    <div class="card glass connect-card">
+      <div id="connectSpinner" class="pair-loader">
+        <div class="ring"></div>
+        <div class="pair-avatars">
+          <span class="avatar p1-bg">L</span>
+          <span class="pulse-line"></span>
+          <span class="avatar p2-bg">H</span>
+        </div>
+      </div>
+      <div id="connectSuccess" class="pair-success" style="display:none;">
+        <div class="burst-badge">✓</div>
+        <h2>Both Connected!</h2>
+        <p class="muted">Taking you to Game Land...</p>
+      </div>
+      <h2 id="connectTitle">Connecting to Partner...</h2>
+      <p id="connectSub" class="muted small">Joining duogame room</p>
+      <button class="btn ghost" type="button" onclick="skipConnectWait()">Open Home Anyway</button>
+    </div>
+  </div>
+
+  <!-- Main Room -->
+  <div id="room" class="room" style="display:none;">
+    <header class="top-bar glass">
+      <div class="status-pill">
+        <span class="dot" id="connDot"></span>
+        <span id="connText">Connecting...</span>
+        <button class="icon-btn sm-icon" type="button" onclick="manualReconnect()" title="Reconnect">↻</button>
+      </div>
+      <span class="tag">DUO ROOM</span>
+    </header>
+
+    <div id="proposalNotice" class="proposal-box glass" style="display:none;"></div>
+
+    <section id="gamesDrawer" class="games-drawer glass">
+      <div class="drawer-head">
+        <h3>Choose a Game</h3>
+        <span class="muted small">Both agree to start</span>
+      </div>
+      <input id="gameSearch" class="input" placeholder="Search games (Ludo, Guess the Word, Exit...)" />
+      <div class="games-grid" id="gamesGrid"></div>
+    </section>
+
+    <main id="stage" class="stage glass" style="display:none;">
+      <button class="exit-x-btn" type="button" onclick="exitToHome(true)" aria-label="Exit and reset all games">✕</button>
+      <div class="stage-head">
+        <h2 id="gameHeading">Tic-Tac-Toe</h2>
+        <div class="banner" id="turnBanner">Waiting...</div>
+      </div>
+      <div id="subControls" class="sub-controls"></div>
+      <div id="gameBoard" class="game-board"></div>
+
+      <div id="postGameBar" class="post-game-bar" style="display:none;">
+        <div id="postGameTitle" class="post-game-title">Game Over! Play again or switch?</div>
+        <div class="post-game-actions">
+          <button id="playAgainBtn" class="btn ok" type="button" onclick="resetCurrent(true)">Play Again</button>
+          <button class="btn primary" type="button" onclick="exitToHome(true)">Another Game</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Floating Chat + Typing + Mic + Voice Note + GIF/Sticker Search -->
+  <div id="chatWidget" class="chat-widget" style="display:none;">
+    <div id="chatPopup" class="chat-popup glass" aria-hidden="true">
+      <div class="chat-popup-head">
+        <div>
+          <strong>Duo Chat</strong>
+          <span id="chatActivity" class="activity-text">Voice • Notes • GIFs</span>
+        </div>
+        <button class="icon-btn" type="button" onclick="toggleChat(false)" aria-label="Close chat">✕</button>
+      </div>
+
+      <div class="chat-feed" id="chatFeed"></div>
+
+      <div id="mediaPicker" class="media-picker" style="display:none;">
+        <div class="media-tabs">
+          <button id="tabGif" class="media-tab active" type="button" onclick="setMediaTab('gifs')">GIFs</button>
+          <button id="tabSticker" class="media-tab" type="button" onclick="setMediaTab('stickers')">Stickers</button>
+          <button class="icon-btn" type="button" onclick="toggleMediaPicker(false)">✕</button>
+        </div>
+        <form id="mediaSearchForm" class="media-search-row">
+          <input id="mediaSearchInput" class="input sm" placeholder="Search any GIF or sticker..." />
+          <button class="btn primary sm" type="submit">Go</button>
+        </form>
+        <div id="mediaResults" class="media-results"></div>
+      </div>
+
+      <form class="chat-input-row" id="chatForm">
+        <button id="mediaBtn" class="icon-btn" type="button" onclick="toggleMediaPicker()" title="GIF & Stickers">GIF</button>
+        <button id="micBtn" class="icon-btn" type="button" onclick="toggleVoiceInput()" title="Speech to Text">🎤</button>
+        <button id="voiceNoteBtn" class="icon-btn" type="button" onclick="toggleVoiceNote()" title="Record Voice Note">🎙️</button>
+        <input id="chatInput" placeholder="Message..." autocomplete="off" />
+        <button class="btn primary sm" type="submit">Send</button>
+      </form>
+    </div>
+
+    <button id="chatFab" class="chat-fab" type="button" onclick="toggleChat()" aria-label="Open chat">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span id="chatBadge" class="chat-badge" style="display:none;">0</span>
+    </button>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
