@@ -714,12 +714,14 @@ function normalizeLudoState(ludo) {
   return merged;
 }
 
-function ludoTrackIndex(color, step) {
-  if (step < 0 || step >= LUDO_HOME_ENTRY_STEP) return null;
-  return ((color === "green" ? 0 : 13) + step) % 52;
+function ludoTrackIndex(color, step, hasCut = true) {
+  if (step < 0) return null;
+  const safeStep = !hasCut && step >= LUDO_HOME_ENTRY_STEP ? step % 52 : step;
+  if (safeStep >= LUDO_HOME_ENTRY_STEP) return null;
+  return ((color === "green" ? 0 : 13) + safeStep) % 52;
 }
 
-function ludoCoordFor(color, tokenIdx, step) {
+function ludoCoordFor(color, tokenIdx, step, hasCut = false) {
   const yards = {
     green: [[1, 1], [1, 4], [4, 1], [4, 4]],
     yellow: [[1, 10], [1, 13], [4, 10], [4, 13]],
@@ -727,11 +729,16 @@ function ludoCoordFor(color, tokenIdx, step) {
     blue: [[10, 10], [10, 13], [13, 10], [13, 13]]
   };
   if (step === -1) return yards[color][tokenIdx];
+  if (!hasCut && step >= LUDO_HOME_ENTRY_STEP) {
+    const trackIdx = ludoTrackIndex(color, step, false);
+    return trackIdx !== null ? LUDO_TRACK_COORDS[trackIdx] : yards[color][tokenIdx];
+  }
   if (step === LUDO_MAX_STEP) return color === "green" ? [7, 6] : [6, 7];
   if (step >= LUDO_HOME_ENTRY_STEP) {
     return (color === "green" ? GREEN_HOME_COORDS : YELLOW_HOME_COORDS)[step - LUDO_HOME_ENTRY_STEP];
   }
-  return LUDO_TRACK_COORDS[ludoTrackIndex(color, step)];
+  const trackIdx = ludoTrackIndex(color, step, hasCut);
+  return trackIdx !== null ? LUDO_TRACK_COORDS[trackIdx] : yards[color][tokenIdx];
 }
 
 function computeLudoNextStep(step, dice, hasCut) {
@@ -802,11 +809,11 @@ function animateLudoMove(color, tokenIdx, dice, local) {
 
       const finalStep = g.tokens[color][tokenIdx];
       let captured = false;
-      const myTrack = ludoTrackIndex(color, finalStep);
+      const myTrack = ludoTrackIndex(color, finalStep, unlocked);
 
       if (myTrack !== null && !LUDO_SAFE_INDICES.has(myTrack)) {
         g.tokens[opp].forEach((oStep, oIdx) => {
-          if (ludoTrackIndex(opp, oStep) === myTrack) {
+          if (ludoTrackIndex(opp, oStep, Boolean(g.hasCut[opp])) === myTrack) {
             captured = true;
             const [cr, cc] = LUDO_TRACK_COORDS[myTrack];
             ludoCutAnim = { oppColor: opp, oppIdx: oIdx, coordKey: `${cr},${cc}` };
@@ -818,7 +825,7 @@ function animateLudoMove(color, tokenIdx, dice, local) {
         if (captured) {
           g.hasCut[color] = true;
           g.tokens[opp].forEach((oStep, oIdx) => {
-            if (ludoTrackIndex(opp, oStep) === myTrack) g.tokens[opp][oIdx] = -1;
+            if (ludoTrackIndex(opp, oStep, Boolean(g.hasCut[opp])) === myTrack) g.tokens[opp][oIdx] = -1;
           });
         }
         if (!g.hasCut[color]) {
@@ -847,7 +854,10 @@ function animateLudoMove(color, tokenIdx, dice, local) {
           }
         }
         saveLocalSnapshot();
-        if (local) publishSnapshot();
+        if (local) {
+          publishSnapshot();
+          send({ type: "sync", activeGame, state, pendingProposal });
+        }
         render();
       };
 
@@ -1268,7 +1278,7 @@ function render() {
         } else if (isFinished) {
           (color === "green" ? greenPocket : yellowPocket).appendChild(piece);
         } else {
-          const [r, c] = ludoCoordFor(color, idx, step);
+          const [r, c] = ludoCoordFor(color, idx, step, unlocked);
           const key = `${r},${c}`;
           if (!cellPieces.has(key)) cellPieces.set(key, []);
           cellPieces.get(key).push(piece);
